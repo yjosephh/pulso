@@ -1,5 +1,5 @@
 /* Service worker de Pulso: caché del "cascarón" de la app y notificaciones. */
-const CACHE = 'pulso-v5';
+const CACHE = 'pulso-v6';
 const SHELL = [
   './',
   './index.html',
@@ -19,9 +19,12 @@ const SHELL = [
   './js/portfolio.js',
   './js/plan.js',
   './js/thesis.js',
+  './js/push.js',
+  './js/newsjournal.js',
   './data/factors-ref.json',
   './data/backtest-ref.json',
   './data/portfolio-ref.json',
+  './data/vol-calib.json',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -42,11 +45,15 @@ self.addEventListener('activate', (e) => {
 // Solo intervenimos en los archivos propios de la app (y la página); todo lo
 // demás (APIs de mercado, otros archivos) va directo a la red sin pasar por aquí.
 const SHELL_PATHS = new Set(SHELL.map((p) => new URL(p, self.location).pathname));
+const SCOPE_PATH = new URL('./', self.location).pathname;
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin || e.request.method !== 'GET') return;
-  const isPage = e.request.mode === 'navigate';
+  // Solo la app (index) se trata como "la página": otras páginas, como la guía del
+  // servidor, van directo a la red para no reemplazar el index guardado.
+  const isPage = e.request.mode === 'navigate' && (url.pathname === SCOPE_PATH || url.pathname === SCOPE_PATH + 'index.html');
+  if (e.request.mode === 'navigate' && !isPage) return;
   if (!isPage && !SHELL_PATHS.has(url.pathname)) return;
   // Red primero, revalidando siempre con el servidor (cache: 'no-cache') para no
   // mezclar archivos nuevos con viejos tras una actualización; caché si no hay red.
@@ -61,6 +68,27 @@ self.addEventListener('fetch', (e) => {
       })
       .catch(() => caches.match(isPage ? './index.html' : e.request).then((r) => r || caches.match('./index.html')))
   );
+});
+
+// Alertas push de tu servidor (llegan aunque Pulso esté cerrada).
+self.addEventListener('push', (e) => {
+  let d = {};
+  try {
+    d = e.data ? e.data.json() : {};
+  } catch {
+    d = { title: 'Pulso', body: e.data ? e.data.text() : '' };
+  }
+  const opts = {
+    body: d.body || '',
+    icon: './icons/icon-192.png',
+    badge: './icons/badge-96.png',
+    data: { url: d.url || './index.html' },
+  };
+  if (d.tag) opts.tag = d.tag;
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(d.title || 'Pulso', opts),
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => list.forEach((c) => c.postMessage({ type: 'push', data: d }))),
+  ]));
 });
 
 self.addEventListener('notificationclick', (e) => {

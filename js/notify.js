@@ -61,7 +61,7 @@ export function clearHistory() {
 }
 
 // ---------------- Enviar notificación ----------------
-export async function notify({ title, body, kind = 'info', sym = null, system = true }) {
+export async function notify({ title, body, kind = 'info', sym = null, system = true, replace = false }) {
   const item = { id: Date.now() + Math.random(), title, body, kind, sym, t: Date.now(), read: false };
   history.unshift(item);
   history = history.slice(0, 80);
@@ -86,7 +86,7 @@ export async function notify({ title, body, kind = 'info', sym = null, system = 
     };
     if (sym) {
       o.tag = `${kind}-${sym}`;
-      o.renotify = true;
+      o.renotify = !replace;
     }
     try {
       const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
@@ -101,7 +101,17 @@ export async function notify({ title, body, kind = 'info', sym = null, system = 
 
 // ---------------- Alertas de precio ----------------
 let alerts = load('alerts', {});
-const persist = () => save('alerts', alerts);
+let changeHook = null;
+// Avisa a la app cuando cambian las alertas (para sincronizarlas con el servidor push).
+export function onAlertsChange(fn) {
+  changeHook = fn;
+}
+const persist = () => {
+  save('alerts', alerts);
+  if (changeHook) {
+    try { changeHook(); } catch { /* nada */ }
+  }
+};
 
 const money = (v, cur) => cur + (v >= 10000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2));
 
@@ -109,7 +119,8 @@ export const Alerts = {
   all: () => alerts,
   get: (sym) => alerts[sym] || null,
   set(sym, { min, max }) {
-    alerts[sym] = { min: min ?? null, max: max ?? null, minFired: false, maxFired: false, created: Date.now() };
+    const rev = ((alerts[sym] && alerts[sym].rev) || 0) + 1;
+    alerts[sym] = { min: min ?? null, max: max ?? null, minFired: false, maxFired: false, created: Date.now(), rev };
     persist();
   },
   remove(sym) {
@@ -121,6 +132,16 @@ export const Alerts = {
     if (!a) return;
     a.minFired = false;
     a.maxFired = false;
+    a.rev = (a.rev || 0) + 1;
+    persist();
+  },
+  // El servidor push ya avisó: se marca para no repetir el aviso dentro de la app.
+  markFired(sym, dir) {
+    const a = alerts[sym];
+    if (!a) return;
+    if (dir === 'down' && a.min != null) a.minFired = true;
+    if (dir === 'up' && a.max != null) a.maxFired = true;
+    a.firedAt = Date.now();
     persist();
   },
   // Se llama en cada tick de precio: el aviso es inmediato.
@@ -136,6 +157,7 @@ export const Alerts = {
         body: `${name} cotiza en ${money(price, cur)} (tu alerta: ${money(a.min, cur)}). Revisa el análisis antes de decidir.`,
         kind: 'alert-down',
         sym,
+        replace: true,
       });
     }
     if (a.max != null && !a.maxFired && price >= a.max) {
@@ -147,6 +169,7 @@ export const Alerts = {
         body: `${name} cotiza en ${money(price, cur)} (tu alerta: ${money(a.max, cur)}).`,
         kind: 'alert-up',
         sym,
+        replace: true,
       });
     }
   },

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060912">
+  <title>Pulso · Servidor de alertas</title>
+  <link rel="icon" href="icons/icon-192.png">
+  <style>
+    :root { --bg: #060912; --panel: rgba(255,255,255,.04); --border: rgba(255,255,255,.1); --text: #e9eef8; --muted: #8b97ae; --cyan: #22d3ee; --gold: #ffc857; --green: #00e396; --red: #ff4d6a; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    h2 { font-size: 18px; margin: 28px 0 8px; }
+    p, li { color: #cfd7e6; }
+    .muted { color: var(--muted); font-size: 13.5px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; margin: 14px 0; }
+    ol { padding-left: 22px; }
+    li { margin: 8px 0; }
+    code { font: 13px ui-monospace, 'JetBrains Mono', Menlo, monospace; background: rgba(0,0,0,.35); padding: 1px 6px; border-radius: 6px; color: #fff; }
+    pre { max-height: 420px; overflow: auto; background: rgba(0,0,0,.45); border: 1px solid var(--border); border-radius: 12px; padding: 12px; font: 12px/1.45 ui-monospace, 'JetBrains Mono', Menlo, monospace; white-space: pre; }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+    button, .btn { appearance: none; border: 1px solid rgba(34,211,238,.5); background: rgba(34,211,238,.12); color: var(--text); padding: 9px 14px; border-radius: 11px; font: 600 14px system-ui, sans-serif; cursor: pointer; text-decoration: none; }
+    .warn { border-color: rgba(255,200,87,.4); background: rgba(255,200,87,.08); }
+    .ok { color: var(--green); }
+    a { color: var(--cyan); }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="./#/ajustes">← Volver a Pulso</a></p>
+  <h1>📲 Tu servidor de alertas (gratis)</h1>
+  <p class="muted">Para que las alertas de precio y los stops de tus tesis te lleguen aunque Pulso esté cerrada. Toma unos 10 minutos y es más cómodo hacerlo desde una computadora.</p>
+
+  <div class="card">
+    <b>¿Qué hace?</b>
+    <ul>
+      <li>Cada minuto, en horario de la bolsa de Nueva York, revisa los precios de tus alertas con tu clave de Finnhub.</li>
+      <li>Si una acción toca tu precio, te manda una notificación push al teléfono.</li>
+      <li>Opcional: con una clave de Anthropic, hace el análisis cualitativo con IA de una empresa.</li>
+      <li>Es <b>tuyo</b>: corre en tu cuenta de Cloudflare. Pulso solo le manda tus alertas.</li>
+    </ul>
+    <p class="muted">El plan gratuito de Cloudflare Workers alcanza de sobra para uso personal (100,000 peticiones al día). El servidor solo escribe en su almacenamiento cuando cambias o se disparan alertas.</p>
+  </div>
+
+  <h2>Pasos</h2>
+  <ol>
+    <li>Crea una cuenta gratuita en <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">dash.cloudflare.com</a>.</li>
+    <li>En el menú, entra a <b>Workers &amp; Pages</b> (o <b>Compute → Workers</b>) → <b>Create</b> → <b>Create Worker</b>. Ponle de nombre <code>pulso-alertas</code> y toca <b>Deploy</b>.</li>
+    <li>Toca <b>Edit code</b>, borra todo lo que trae y pega el código de abajo (botón <b>Copiar código</b>). Luego toca <b>Deploy</b>.</li>
+    <li>En el menú, ve a <b>Storage &amp; Databases → KV</b> → <b>Create</b> y llámalo <code>PULSO</code>.</li>
+    <li>Regresa a tu Worker → <b>Settings → Bindings → Add</b> → <b>KV namespace</b>. Nombre de la variable: <code>PULSO</code> (en mayúsculas), y elige el espacio <code>PULSO</code>. Guarda.</li>
+    <li>En <b>Settings → Triggers</b> (o <b>Trigger events</b>) → <b>Cron Triggers</b> → <b>Add</b>, escribe <code>* * * * *</code> (cada minuto) y guarda.</li>
+    <li><i>Opcional:</i> en <b>Settings → Variables and Secrets → Add</b>, tipo <b>Secret</b>, nombre <code>FINNHUB_KEY</code> con tu clave de Finnhub. Si no lo haces, Pulso le manda la clave que tienes en la app.</li>
+    <li><i>Opcional (IA):</i> igual que el paso anterior, un secreto <code>ANTHROPIC_API_KEY</code> con una clave de <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>. Te recomiendo ponerle un <b>límite de gasto mensual</b> en esa consola; cada análisis cuesta unos centavos de dólar.</li>
+    <li>Copia la dirección de tu Worker (algo como <code>https://pulso-alertas.TU-NOMBRE.workers.dev</code>) y ábrela: debe mostrar <code>"ok":true</code> y <code>"app":"pulso-alertas"</code>.</li>
+    <li>En el iPhone, abre Pulso <b>desde el ícono de inicio</b> (iOS 16.4 o más nuevo) → <b>Ajustes → Alertas con la app cerrada</b>, pega la dirección, toca <b>Activar</b>, permite las notificaciones y toca <b>Enviar prueba</b>.</li>
+  </ol>
+
+  <div class="card warn">
+    <b>Si algo no funciona</b>
+    <ul>
+      <li><code>Falta enlazar el espacio KV</code>: revisa el paso 5 (la variable debe llamarse exactamente <code>PULSO</code>).</li>
+      <li>La prueba llega pero las alertas no: revisa que el disparador cron esté guardado y que la bolsa esté abierta (lunes a viernes, 9:30 a 16:00 de Nueva York).</li>
+      <li>No llega ninguna notificación: en el iPhone, <b>Configuración → Notificaciones → Pulso</b> debe estar permitido, y Pulso debe estar instalada en la pantalla de inicio.</li>
+      <li>Puedes ver qué hace tu servidor en Cloudflare: tu Worker → <b>Logs</b>.</li>
+    </ul>
+  </div>
+
+  <h2>Código del servidor</h2>
+  <div class="btns">
+    <button id="copy" type="button">Copiar código</button>
+    <a class="btn" href="server/worker.js" download="worker.js">Descargar worker.js</a>
+  </div>
+  <div id="msg" class="muted"></div>
+  <pre id="code">Cargando…</pre>
+  <p class="muted">Sin librerías externas: las notificaciones van cifradas con el estándar Web Push (RFC 8291) y firmadas con llaves VAPID que el servidor crea solo la primera vez. Nadie tiene que copiar llaves privadas.</p>
+</main>
+<script>
+  (async () => {
+    const pre = document.getElementById('code');
+    let text = '';
+    try {
+      const r = await fetch('server/worker.js', { cache: 'no-cache' });
+      text = await r.text();
+      pre.textContent = text;
+    } catch {
+      pre.textContent = 'No se pudo cargar el código. Usa el botón Descargar.';
+    }
+    document.getElementById('copy').addEventListener('click', async () => {
+      const msg = document.getElementById('msg');
+      try {
+        await navigator.clipboard.writeText(text);
+        msg.innerHTML = '<span class="ok">✓ Código copiado</span>';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        msg.textContent = 'Selecciona el código y cópialo manualmente.';
+      }
+    });
+  })();
+</script>
+</body>
+</html>

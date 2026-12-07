@@ -5,7 +5,7 @@ import { analyze, marketPulse, simulate, sma, sentiment, deepAnalysis, newsImpac
 import { sparkline, gauge, ring, fanChart, priceChart, equityChart, planChart } from './charts.js';
 import {
   notify, Alerts, configureNotify, unlockAudio, notifPermission, notifSupported,
-  requestNotifPermission, getHistory, unreadCount, markAllRead, clearHistory,
+  requestNotifPermission, getHistory, unreadCount, markAllRead, clearHistory, onAlertsChange,
 } from './notify.js';
 import { load, save, clearCache, clearAll } from './store.js';
 import { runBacktest, HIT, baseRates } from './backtest.js';
@@ -15,6 +15,8 @@ import { RISK_DEFAULTS, stopFor, sizePosition, drawdownOf, exposure } from './ri
 import { METHODS, alignReturns, buildWeights, ledoitWolf, portfolioRisk, avgCorrelation, discreteAllocation } from './portfolio.js';
 import { PLAN_PRESETS, INFLATION, makeShocks, runPlan, solveMonthly } from './plan.js';
 import { ThesisBook, CHECKS, STATUS, evalThesis } from './thesis.js';
+import { PushLink, pushSupported, isStandalone, isIOS } from './push.js';
+import { NewsJournal, MIN_OBS, MIN_DAYS } from './newsjournal.js';
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -98,6 +100,10 @@ const state = {
   planIn: { initial: 1000, monthly: 200, years: 10, preset: 'prudente', ret: 0.07, vol: 0.16, goal: 0, real: false, ...load('plan', {}) },
   planShocks: null,
   thType: 'largo',
+  push: new PushLink(),
+  newsJ: null,
+  vc: { ref: null },
+  aiBusy: null,
 };
 configureNotify({ sound: state.settings.sound });
 
@@ -383,6 +389,7 @@ function viewAjustes() {
         </select></div>
       <p class="hint">Las alertas de precio se revisan en cada movimiento del precio y suenan al instante mientras Pulso esté abierta (o en segundo plano reciente). En iPhone, primero instala la app en la pantalla de inicio para poder recibir notificaciones.</p>
     </section>
+    ${pushCard()}
     <a class="card prec-link" href="#/precision"><b>📏 Precisión medida</b><span class="muted small">Ver qué tan seguido aciertan las reglas en 11 años de datos reales →</span></a>
     ${carteraCard()}
     <details class="card">
@@ -438,6 +445,10 @@ async function loadBtRef() {
     const r3 = await fetch('data/portfolio-ref.json', { cache: 'no-cache' });
     state.pf.ref = r3.ok ? await r3.json() : null;
   } catch { /* sin validación de portafolio y stops */ }
+  try {
+    const r4 = await fetch('data/vol-calib.json', { cache: 'no-cache' });
+    state.vc.ref = r4.ok ? await r4.json() : null;
+  } catch { /* sin calibración por tipo */ }
   state.bt.refLoading = false;
   if (!state.scanning && analysesList().length) afterScanPhase1();
   if (['precision', 'mercado', 'ranking', 'cuenta', 'cartera'].includes(state.tab)) scheduleRender();
@@ -586,6 +597,8 @@ function viewPrecision() {
     ${state.fs.user ? factorSection(state.fs.user, 'Factores con tus datos') : ''}
     ${optEvidence()}
     ${stopsEvidence()}
+    ${volCalibSection()}
+    ${newsJournalSection()}
     ${journalSection()}
     <section class="card">
       <h3>⚠️ Lo que esta prueba NO mide</h3>
@@ -1223,6 +1236,8 @@ function afterScanPhase2() {
   checkTheses();
   checkKill();
   rebalanceCartera();
+  if (state.newsJ) state.newsJ.evaluate((s) => state.hist[s]);
+  pushSyncSoon();
 }
 
 // --- Evidencia (prueba histórica de la Fase 2) ---
@@ -1613,6 +1628,7 @@ function saveThesis(sym) {
   state.thesis.log(sym, { status: 'nota', note: prev ? 'Tesis editada.' : 'Tesis creada.' });
   closeModal();
   checkTheses(sym);
+  pushSyncSoon();
   if (state.detail === sym) renderDetailBody();
   if (['siguiendo', 'cartera'].includes(state.tab)) renderView();
   toast({ title: `📝 Tesis de ${sym} guardada`, body: stop ? `Pulso te avisará si cierra bajo ${money(stop, curOf(sym))} o si algo de tu tesis cambia.` : 'Pulso la revisará sola todos los días.', kind: 'info', sym });
@@ -1662,6 +1678,208 @@ function carteraCard() {
   return `<a class="card prec-link" href="#/cartera"><b>🧭 Cartera y riesgo</b><span class="muted small">${k.active ? '🛑 Freno de emergencia activado · ' : ''}¿Cuánto comprar?, arma tu portafolio y planea tus aportes →</span></a>`;
 }
 
+
+// ---------------------------------------------------------------------------
+// Fase 3: alertas push con la app cerrada, IA cualitativa, diario de noticias
+// y calibración de rangos por tipo de acción
+// ---------------------------------------------------------------------------
+function pushItems() {
+  const items = [];
+  for (const [sym, a] of Object.entries(Alerts.all())) {
+    if (!usd(sym)) continue;
+    const name = meta(sym).n;
+    if (a.min != null) items.push({ id: sym + ':min', sym, name, level: a.min, dir: 'down', kind: 'min', rev: a.rev || 0, fired: !!a.minFired });
+    if (a.max != null) items.push({ id: sym + ':max', sym, name, level: a.max, dir: 'up', kind: 'max', rev: a.rev || 0, fired: !!a.maxFired });
+  }
+  if (state.thesis) {
+    for (const [sym, th] of state.thesis.list()) {
+      if (th.stop > 0 && usd(sym)) items.push({ id: sym + ':stop', sym, name: meta(sym).n, level: th.stop, dir: 'down', kind: 'stop', rev: 0, fired: false });
+    }
+  }
+  return items;
+}
+
+function pushStatusText() {
+  const c = state.push.cfg;
+  if (!c.enabled) return '⚪ Desactivadas';
+  const s = c.server;
+  return ['✅ Activas', s ? `${s.armed} de ${s.items} alertas vigiladas` : null, s && s.market ? s.market : null, c.lastSync ? 'sincronizado ' + ago(c.lastSync) : null, c.lastError ? '⚠️ ' + c.lastError : null].filter(Boolean).join(' · ');
+}
+
+let pushTimer = null;
+// En modo demo no se sincroniza: el servidor revisa precios reales.
+function pushSyncSoon() {
+  const P = state.push;
+  if (!P || !P.cfg.enabled || !state.provider || state.provider.mode !== 'live') return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(async () => {
+    try { await P.sync(pushItems(), state.settings.finnhubKey); } catch { /* se reintenta en el siguiente cambio o escaneo */ }
+    const el = $('#push-status');
+    if (el) el.textContent = pushStatusText();
+  }, 1500);
+}
+
+function pushCard() {
+  const c = state.push.cfg;
+  const live = state.provider && state.provider.mode === 'live' && !!state.settings.finnhubKey;
+  const sup = pushSupported();
+  let warn = '';
+  if (!sup) warn = isIOS() && !isStandalone() ? 'En iPhone, primero instala Pulso en la pantalla de inicio (Compartir → Agregar a inicio) y ábrela desde ahí; se necesita iOS 16.4 o más nuevo.' : 'Este navegador no permite notificaciones push.';
+  else if (!live) warn = 'Necesitas el modo En vivo con tu clave de Finnhub: el servidor revisa precios reales.';
+  return `<section class="card">
+    <h3>📲 Alertas con la app cerrada</h3>
+    <p class="hint" style="margin-top:0">Con tu propio servidor gratuito (Cloudflare), tus alertas de precio y los stops de tus tesis se revisan cada minuto en horario de bolsa, y te llega la notificación aunque Pulso esté cerrada.</p>
+    <label class="field"><span>Dirección de tu servidor <a href="servidor.html" target="_blank" rel="noopener">¿Cómo lo creo? ↗</a></span>
+      <input id="push-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://pulso-alertas.tu-nombre.workers.dev" value="${esc(c.url)}"></label>
+    <div id="push-status" class="hint">${esc(pushStatusText())}</div>
+    ${warn ? `<p class="hint warn">${esc(warn)}</p>` : ''}
+    <div class="row-btns">
+      ${c.enabled ? '<button class="btn" data-action="push-test">Enviar prueba</button><button class="btn danger" data-action="push-off">Desactivar</button>' : `<button class="btn primary" data-action="push-on" ${sup && live ? '' : 'disabled'}>Activar</button>`}
+    </div>
+    <p class="hint">Tu clave de Finnhub se guarda en tu servidor para que pueda consultar precios (o configúrala ahí como secreto FINNHUB_KEY). El servidor es tuyo: nadie más tiene acceso.</p>
+  </section>`;
+}
+
+// --- IA cualitativa (estilo Berkshire) ---
+const POSTURA = { 'candidata-largo-plazo': ['good', '🌱 Candidata para largo plazo'], vigilar: ['warn', '👀 Vigilar'], 'evitar-por-ahora': ['bad', '✋ Evitar por ahora'] };
+const AI_ROWS = [['negocio', 'Negocio entendible'], ['ventaja', 'Ventaja duradera'], ['finanzas', 'Finanzas sanas'], ['direccion', 'Dirección y uso del capital'], ['precio', 'Precio razonable']];
+
+function aiResultHtml(c) {
+  const x = c.analysis || {};
+  const p = POSTURA[x.postura] || ['neutral', x.postura || '—'];
+  return `<div class="concl-line tone-${p[0]}"><b>${esc(p[1])}</b> · confianza ${esc(x.confianza || '—')}</div>
+    <p>${esc(x.resumen || '')}</p>
+    <div class="ai-rows">${AI_ROWS.map(([k, l]) => {
+      const v = x[k] || {};
+      const n = Math.max(0, Math.min(5, Math.round(v.puntaje || 0)));
+      return `<div class="ai-row"><div class="ai-top"><span>${l}</span><b aria-label="${n} de 5">${'●'.repeat(n)}${'○'.repeat(5 - n)}</b></div><small>${esc(v.explicacion || '')}</small></div>`;
+    }).join('')}</div>
+    ${(x.riesgos || []).length ? `<h4 class="sub">Riesgos</h4><ul class="bt-concl">${x.riesgos.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+    ${(x.preguntas || []).length ? `<h4 class="sub">Preguntas que deberías poder responder antes de invertir</h4><ul class="bt-concl">${x.preguntas.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+    ${x.limitaciones ? `<p class="hint">Limitaciones: ${esc(x.limitaciones)}</p>` : ''}
+    <p class="hint">${esc(c.model || '')} · ${ago(c.t)}</p>`;
+}
+
+function aiCard(sym) {
+  const a = state.analyses[sym];
+  if (!a || a.error || !usd(sym)) return '';
+  const srv = state.push.cfg.server;
+  const live = state.provider && state.provider.mode === 'live';
+  const ready = live && state.push.cfg.enabled && srv && srv.ai;
+  const cached = load('ai:' + sym, null);
+  const busy = state.aiBusy === sym;
+  let foot;
+  if (ready) {
+    foot = `<button class="btn ${cached ? '' : 'primary'} block" style="margin-top:12px" data-action="ai-run" data-sym="${esc(sym)}" ${busy ? 'disabled' : ''}>${busy ? '⏳ Analizando… (puede tardar un minuto)' : cached ? '↻ Analizar de nuevo' : '🧠 Analizar con IA'}</button>
+      <p class="hint">Cada análisis cuesta unos centavos de dólar en tu cuenta de Anthropic (Claude Opus 5.5).</p>`;
+  } else if (!live) {
+    foot = '<p class="hint warn">Disponible en modo En vivo: con datos simulados el análisis no tendría sentido.</p>';
+  } else {
+    foot = '<p class="hint warn">Para activarlo, agrega el secreto ANTHROPIC_API_KEY a tu servidor de alertas (<a href="servidor.html" target="_blank" rel="noopener">ver la guía</a>) y activa las alertas push en Ajustes.</p>';
+  }
+  return `<section class="card ai-card">
+    <h3>🧠 Análisis cualitativo con IA</h3>
+    <p class="hint" style="margin-top:0">Lo que los números no ven: qué tan bueno es el negocio, su ventaja y su dirección, al estilo de Buffett. <b>No está validado</b>: una IA no se puede probar con el pasado porque ya sabe lo que pasó después. Úsalo para pensar tu tesis, no como señal de compra.</p>
+    ${cached && cached.analysis ? aiResultHtml(cached) : ''}
+    ${foot}
+  </section>`;
+}
+
+async function runAI(sym) {
+  const a = state.analyses[sym];
+  if (!a || a.error || state.aiBusy) return;
+  state.aiBusy = sym;
+  if (state.detail === sym) renderDetailBody();
+  const t = a.tech || {};
+  const f = a.fund || {};
+  const th = state.thesis && state.thesis.get(sym);
+  const price = pxOf(sym) || a.price;
+  const data = {
+    sym,
+    name: a.name,
+    sector: sectorName(a.sec),
+    date: isoDate(),
+    price,
+    mom1m: t.mom1m,
+    mom12m: t.mom12m,
+    dist52h: t.dist52h,
+    vol: t.vol,
+    mdd: t.mdd,
+    above200: t.sma200 > 0 ? price >= t.sma200 : null,
+    fund: { pe: f.pe, revGrowth: f.revGrowth, epsGrowth: f.epsGrowth, netMargin: f.netMargin, roe: f.roe, debtEq: f.debtEq, divYield: f.divYield, beta: f.beta },
+    analysts: a.analyst ? { buy: a.analyst.buy, hold: a.analyst.hold, sell: a.analyst.sell } : null,
+    news: (state.companyNews[sym] || []).slice(0, 8).map((n) => ({ date: n.datetime ? isoDate(new Date(n.datetime * 1000)) : '', source: n.source || '', headline: n.headline || '' })),
+    pulso: { long: a.scoreLong, short: a.scoreShort, verdict: a.verdict.title },
+    thesis: th && th.why ? th.why : undefined,
+  };
+  try {
+    const r = await state.push.api('/api/analyze', { id: state.push.cfg.id, data });
+    save('ai:' + sym, { t: Date.now(), analysis: r.analysis, model: r.model });
+    toast({ title: `🧠 Análisis de ${sym} listo`, body: `Te quedan ${r.left} análisis hoy en tu servidor.`, kind: 'info', sym });
+  } catch (e) {
+    toast({ title: 'No se pudo analizar', body: e.message || String(e), kind: 'info' });
+  } finally {
+    state.aiBusy = null;
+    if (state.detail === sym) renderDetailBody();
+  }
+}
+
+// --- Calibración de rangos por tipo de acción ---
+function lowVolNote(a) {
+  const R = state.vc.ref;
+  if (!R || !a || !a.tech || !(a.tech.vol <= R.cuts.low)) return '';
+  const x = R.base.test.low['21'];
+  return `<p class="hint warn">📏 En acciones tranquilas como esta, el precio real salió del rango del 90% a 1 mes el ${pp(1 - x.in90, 0)} de las veces en 2022–2026 (debería ser 10%): toma el rango como algo optimista.</p>`;
+}
+
+function volCalibSection() {
+  const R = state.vc.ref;
+  if (!R) return '';
+  const lbl = { low: `Tranquilas (volatilidad ≤ ${pp(R.cuts.low, 0)})`, mid: 'Medias', high: `Volátiles (> ${pp(R.cuts.mid, 0)})`, all: 'Todas' };
+  const row = (g) => {
+    const te = R.base.test[g];
+    const tr = R.base.train[g];
+    const cell = (x) => `<td class="${Math.abs(x.in90 - 0.9) <= 0.03 ? 'up' : 'down'}">${pp(x.in90, 0)}</td>`;
+    return `<tr><td>${lbl[g]}</td>${cell(te['5'])}${cell(te['21'])}${cell(tr['21'])}</tr>`;
+  };
+  const d = R.tried.lossDiff;
+  const better = d.test21.hi < 0;
+  return `<section class="card">
+    <h3>📐 ¿El rango acierta igual en todo tipo de acción?</h3>
+    <p class="hint" style="margin-top:0">${esc(R.universe)} · ${R.obs.toLocaleString('en-US')} fechas · porcentaje de veces que el precio real quedó dentro del rango del 90% (lo ideal es 90%).</p>
+    <div class="m-wrap"><table class="bt-table"><thead><tr><th></th><th>1 sem. 2022+</th><th>1 mes 2022+</th><th>1 mes 2016–21</th></tr></thead>
+      <tbody>${['low', 'mid', 'high', 'all'].map(row).join('')}</tbody></table></div>
+    <ul class="bt-concl">
+      <li class="tone-warn">En las acciones tranquilas el rango se queda algo corto en los dos periodos: el precio salió de él ~13% de las veces en vez de 10%. Pulso te lo avisa en el análisis profundo de esas empresas.</li>
+      <li class="tone-${better ? 'good' : 'neutral'}">Probé ${R.tried.variants} variantes del cálculo de volatilidad (mezclar la del último mes y acercarla a un promedio). La mejor en 2016–2021 ${better ? 'también mejoró en 2022–2026, así que se adoptó.' : 'no mejoró en la prueba a ciegas de 2022–2026 (empeoró en las volátiles), así que no se adoptó: el modelo sigue igual.'}</li>
+    </ul>
+  </section>`;
+}
+
+// --- Diario de noticias (prueba hacia adelante) ---
+function newsJournalSection() {
+  const J = state.newsJ;
+  if (!J) return '';
+  J.evaluate((s) => state.hist[s]);
+  const st = J.stats();
+  const demo = state.provider && state.provider.mode === 'demo';
+  let verdict;
+  if (!st.enough) verdict = `<div class="concl-line tone-neutral">⏳ Juntando datos: ${st.n} observaciones evaluadas en ${st.days} días (se necesitan al menos ${MIN_OBS} en ${MIN_DAYS} días).</div>`;
+  else if (st.lo > 0) verdict = '<div class="concl-line tone-good">✅ Las noticias positivas sí anticiparon semanas mejores que el S&amp;P 500, de forma confiable.</div>';
+  else if (st.hi < 0) verdict = '<div class="concl-line tone-bad">↩️ Al revés: tras noticias positivas a las acciones les fue peor (el mercado ya lo había descontado).</div>';
+  else verdict = '<div class="concl-line tone-bad">❌ Sin poder predictivo demostrado: el tono de las noticias no anticipó qué acciones le ganarían al mercado.</div>';
+  return `<section class="card">
+    <h3>📰 ¿Las noticias anticipan el precio? (prueba en vivo)</h3>
+    <p class="hint" style="margin-top:0">Cada día Pulso guarda el tono de las noticias de cada empresa y, 5 días hábiles después, cuánto le ganó o perdió al S&amp;P 500. No hay un historial gratuito y confiable de noticias por empresa que cubra muchos años, así que esta prueba se hace hacia adelante con tus propios datos.</p>
+    ${verdict}
+    ${st.n >= 10 ? `<div class="prec-grid">
+      <div><b>${fmtIC(st.ic)}</b><span>IC tono vs. resultado${Number.isFinite(st.lo) ? ` (de ${fmtIC(st.lo)} a ${fmtIC(st.hi)})` : ''}</span></div>
+      <div><b class="${st.pos.mean >= 0 ? 'up' : 'down'}">${pctS(st.pos.mean)}</b><span>vs. S&amp;P 500 tras noticias positivas (${st.pos.n})</span></div>
+      <div><b class="${st.neg.mean >= 0 ? 'up' : 'down'}">${pctS(st.neg.mean)}</b><span>tras noticias negativas (${st.neg.n})</span></div>
+    </div>` : ''}
+    <p class="hint">${st.pending} pendientes de evaluar${demo ? ' · modo demo: las noticias son simuladas, esto no sirve como evidencia' : ''}.</p>
+  </section>`;
+}
 
 const VIEWS = { mercado: viewMercado, ranking: viewRanking, siguiendo: viewSiguiendo, noticias: viewNoticias, ajustes: viewAjustes, precision: viewPrecision, cuenta: viewCuenta, cartera: viewCartera };
 
@@ -1905,6 +2123,7 @@ function deepCard(sym) {
     ${rangeBar('En 1 semana', d.h[5], d.price, cur)}
     ${rangeBar('En 1 mes', d.h[21], d.price, cur)}
     <p class="hint">Cada barra va del escenario malo (5%) al bueno (95%): 9 de cada 10 escenarios quedan dentro. La zona clara es el rango probable (la mitad de los escenarios), la línea blanca es el precio actual y el punto azul, el precio más probable.</p>
+    ${lowVolNote(a)}
     <div class="news-imp">📰 ${ni.count
       ? `${ni.count} noticias en 72 h (${ni.pos} positivas, ${ni.neg} negativas) → efecto estimado ${pctR(d.params.newsWeek, 2)} en la semana y volatilidad ${pctR(d.params.sigmaEff / d.params.sigma - 1, 0)}.`
       : 'Sin noticias recientes: la simulación usa solo el precio y su volatilidad.'}
@@ -1949,6 +2168,7 @@ function initProvider() {
   state.paper = new PaperBook(state.provider.mode);
   state.journal = new SignalJournal(state.provider.mode);
   state.thesis = new ThesisBook(state.provider.mode);
+  state.newsJ = new NewsJournal(state.provider.mode);
   state.earnings = {};
   state.built = null;
   earnQueue.clear();
@@ -1986,6 +2206,7 @@ async function analyzeOne(sym, prov, token) {
     state.companyNews[sym] = news || [];
     state.raw[sym] = { fund, rec };
     state.analyses[sym] = analyze({ meta: m, history: hist, quote: state.quotes[sym] || null, fund, rec, news });
+    if (state.newsJ) state.newsJ.record(sym, newsImpact(news), state.analyses[sym].price);
     if (state.follow.includes(sym)) {
       if (!state.newsSeen[sym]) {
         state.newsSeen[sym] = (news || []).map(newsKey).slice(0, 100);
@@ -2333,6 +2554,7 @@ function renderDetailBody() {
     ${sizingCard(sym)}
     ${thesisCard(sym)}
     ${calendarCard(sym)}
+    ${aiCard(sym)}
     ${a.events.length ? `<section class="card"><h3>⚡ Eventos técnicos recientes</h3><div class="events">${a.events.map((e) => `<span class="ev ${e.type}">${esc(e.txt)}</span>`).join('')}</div></section>` : ''}
     ${mcHtml}
     <section class="card pc">
@@ -2690,6 +2912,7 @@ async function handleAction(action, el) {
           state.thesis.set(sym, { type: 'largo', why: why.slice(0, 600), checks: {}, entry: +tr.price.toFixed(2), stop: isNum(stopV) && stopV > 0 && stopV < tr.price ? stopV : null, target: null, reviewDays: 90, lastReview: Date.now(), trendAtEntry: trendNow(sym) });
           state.thesis.log(sym, { status: 'nota', note: 'Tesis creada al comprar.' });
           checkTheses(sym);
+          pushSyncSoon();
         }
         toast({ title: `💼 Compraste ${sym} (simulado)`, body: `${tr.qty.toFixed(3)} acciones a ${money(tr.price)}${why ? ' · tesis guardada' : ''}`, kind: 'info' });
       } else toast({ title: 'No se pudo comprar', body: 'Revisa el monto, el efectivo disponible o que haya precio.', kind: 'info' });
@@ -2739,9 +2962,37 @@ async function handleAction(action, el) {
     case 'thesis-delete':
       if (confirm(`¿Borrar tu tesis de ${sym}?`)) {
         state.thesis.remove(sym);
+        pushSyncSoon();
         renderDetailBody();
       }
       break;
+    case 'push-on': {
+      const url = ($('#push-url') && $('#push-url').value) || '';
+      const st = $('#push-status');
+      if (st) st.textContent = 'Conectando con tu servidor…';
+      try {
+        const j = await state.push.enable(url, pushItems(), state.settings.finnhubKey);
+        toast({ title: '📲 Alertas push activadas', body: `Tu servidor vigila ${j ? j.armed : 0} alerta(s). Toca "Enviar prueba" para confirmar que llegan.`, kind: 'info' });
+      } catch (e) {
+        toast({ title: 'No se pudieron activar', body: e.message || String(e), kind: 'info' });
+      }
+      if (state.tab === 'ajustes') renderView();
+      break;
+    }
+    case 'push-test':
+      try {
+        await state.push.test();
+        toast({ title: '📲 Prueba enviada', body: 'En unos segundos debería llegarte una notificación. Si no llega, revisa los permisos de notificaciones de Pulso.', kind: 'info' });
+      } catch (e) {
+        toast({ title: 'La prueba falló', body: e.message || String(e), kind: 'info' });
+      }
+      break;
+    case 'push-off':
+      await state.push.disable();
+      toast({ title: 'Alertas push desactivadas', body: 'Tu servidor ya no vigila alertas para este teléfono.', kind: 'info' });
+      if (state.tab === 'ajustes') renderView();
+      break;
+    case 'ai-run': runAI(sym); break;
     case 'deep-recalc': {
       const d = computeDeep(sym, { reason: 'manual', notifyChange: false });
       renderDetailBody();
@@ -2969,6 +3220,13 @@ function bindEvents() {
         const h = new URL(e.data.url, location.href).hash;
         if (h) location.hash = h;
       }
+      if (e.data && e.data.type === 'push' && e.data.data) {
+        const d = e.data.data;
+        if (d.sym && (d.kind === 'min' || d.kind === 'max')) Alerts.markFired(d.sym, d.dir);
+        // Ya llegó como notificación del sistema: aquí solo se agrega al historial.
+        notify({ title: d.title || 'Pulso', body: d.body || '', kind: d.dir === 'up' ? 'alert-up' : d.dir === 'down' ? 'alert-down' : 'info', sym: d.sym || null, system: false });
+        if (state.tab === 'siguiendo') scheduleRender();
+      }
     });
   }
 }
@@ -2997,6 +3255,7 @@ function boot() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   bindEvents();
+  onAlertsChange(pushSyncSoon);
   initProvider();
   onRoute();
   if (!load('accepted', null)) showOnboarding();

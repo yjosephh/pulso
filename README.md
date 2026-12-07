@@ -26,6 +26,9 @@ cuando una acción llega al precio que tú marques.
 | **🧭 Cartera y riesgo** | **¿Cuánto comprar?** según tu perfil (pérdida máxima por operación, máximo por empresa y por sector), stop de cierre en el escenario malo a 1 mes con su probabilidad **medida**, freno de emergencia si tu cuenta cae, armador de portafolio (partes iguales, paridad de riesgo, mínima varianza, HRP) con acciones a comprar, y plan de aportes mensuales con 5,000 escenarios. |
 | **📝 Tesis por empresa** | Escribes por qué compras, tu stop, tu objetivo y cada cuánto revisarla; Pulso la revisa sola (stop, objetivo, resultados, noticias muy negativas, tendencia) y te avisa si se rompe. |
 | **📅 Resultados y dividendo** | Fecha de los próximos resultados (Finnhub), cuántas veces superó la estimación y dividendo anual. Si faltan menos de 30 días, sugiere la mitad del tamaño. |
+| **📲 Alertas con la app cerrada** | Con tu propio servidor gratuito en Cloudflare (`server/worker.js`, guía en `servidor.html`): revisa tus alertas y los stops de tus tesis cada minuto en horario de bolsa y te manda una notificación push aunque Pulso esté cerrada. |
+| **🧠 Análisis cualitativo con IA** | Opcional, con tu clave de Anthropic guardada en tu servidor: negocio, ventaja, finanzas, dirección y precio al estilo Buffett, riesgos y preguntas antes de invertir. **No validado** (una IA ya conoce el pasado). |
+| **📰 Diario de noticias** | Guarda cada día el tono de las noticias de cada empresa y mide, 5 días hábiles después, si anticipó el resultado contra el S&P 500. |
 | **📓 Diario de señales** | Cada sugerencia queda registrada con su precio y a los 5 días hábiles se anota si acertó: la prueba en vivo, sin trampa posible. |
 | **Noticias** | Noticias del mercado y de tus empresas con sentimiento automático (positiva/negativa/neutral). |
 | **🔔 Notificaciones** | Señales nuevas de COMPRA/VENTA, eventos técnicos (cruce dorado, MACD, RSI) y alertas de precio, con sonido y vibración. |
@@ -138,12 +141,18 @@ Mismo código de la app, rebalanceo mensual con solo el último año de datos de
 - La fórmula decía que el stop se tocaría 8% de las veces en un mes; **pasó 10.2%** (14% en acciones tranquilas,
   6% en las volátiles). La app muestra la cifra medida, no la de la fórmula.
 
+## 📐 Calibración por tipo de acción (Fase 3)
+
+En 2022–2026 (prueba a ciegas), el precio quedó dentro del rango del 90% a 1 mes el **87%** de las veces en las
+acciones tranquilas, **89%** en las medias y **90%** en las volátiles. Se probaron 102 variantes del cálculo de
+volatilidad: la mejor en 2016–2021 no mejoró en 2022–2026, así que el modelo no cambió; la app avisa que en las
+acciones tranquilas el rango es algo optimista.
+
 ## ⚠️ Limitaciones (siendo sinceros)
 
-- **Alertas con la app cerrada:** las alertas son instantáneas mientras Pulso está abierta o en segundo plano
-  reciente (por eso existe el *Modo vigilancia*). Si cierras la app por completo, el teléfono la congela y no
-  puede vigilar precios. Para alertas 24/7 con la app cerrada hace falta un pequeño servidor que vigile los
-  precios y mande notificaciones push (siguiente fase).
+- **Alertas con la app cerrada:** necesitan tu servidor gratuito de Cloudflare (guía en `servidor.html`), el modo
+  En vivo con tu clave de Finnhub y, en iPhone, Pulso instalada en la pantalla de inicio (iOS 16.4 o más nuevo).
+  Sin servidor, las alertas solo suenan mientras Pulso está abierta (por eso existe el *Modo vigilancia*).
 - **Samsung** cotiza en la bolsa de Corea; los planes gratuitos normalmente no incluyen esos datos.
 - **Modo demo** usa precios y noticias simulados (marcados como DEMO). No los uses para decidir.
 - **Margen de error de 1%:** se refiere a la precisión de la simulación (con 10,000 escenarios, las probabilidades
@@ -160,7 +169,9 @@ Mismo código de la app, rebalanceo mensual con solo el último año de datos de
 pulso/
 ├── index.html            # Estructura y menú
 ├── manifest.webmanifest  # Instalación como app
-├── sw.js                 # Service worker (offline + notificaciones)
+├── sw.js                 # Service worker (offline + notificaciones + push)
+├── servidor.html         # Guía para crear tu servidor de alertas
+├── server/worker.js      # Servidor de alertas (Cloudflare Worker, sin dependencias)
 ├── css/styles.css        # Tema "trading neón"
 ├── icons/                # Íconos de la app
 └── js/
@@ -171,6 +182,8 @@ pulso/
     ├── plan.js           # Plan de aportes (Monte Carlo con rachas de crisis)
     ├── thesis.js         # Tesis por empresa y sus revisiones automáticas
     ├── paper.js          # Cuenta virtual y diario de señales
+    ├── push.js           # Suscripción a tu servidor de alertas push
+    ├── newsjournal.js    # Diario de noticias (prueba hacia adelante)
     ├── factors.js        # Estudio de factores
     ├── backtest.js       # Prueba histórica de las reglas
     ├── metrics.js        # Sharpe, Sortino, bootstrap, Benjamini-Hochberg
