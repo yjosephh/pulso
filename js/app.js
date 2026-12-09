@@ -2982,7 +2982,7 @@ async function handleAction(action, el) {
     case 'push-test':
       try {
         await state.push.test();
-        toast({ title: '📲 Prueba enviada', body: 'En unos segundos debería llegarte una notificación. Si no llega, revisa los permisos de notificaciones de Pulso.', kind: 'info' });
+        toast({ title: '📲 Prueba enviada', body: 'En unos segundos debería llegarte una notificación. Si no llega, cierra Pulso por completo (desliza hacia arriba en el selector de apps), ábrela otra vez y repite la prueba.', kind: 'info' });
       } catch (e) {
         toast({ title: 'La prueba falló', body: e.message || String(e), kind: 'info' });
       }
@@ -3252,7 +3252,17 @@ function onRoute() {
 // ---------------------------------------------------------------------------
 function boot() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // Si hay una versión nueva esperando, se activa: así las alertas push las
+      // recibe el código actual aunque la app no se haya cerrado por completo.
+      const nudge = () => { if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' }); };
+      nudge();
+      reg.addEventListener('updatefound', () => {
+        const w = reg.installing;
+        if (w) w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) nudge(); });
+      });
+      reg.update().catch(() => {});
+    }).catch(() => {});
   }
   bindEvents();
   onAlertsChange(pushSyncSoon);

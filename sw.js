@@ -1,5 +1,5 @@
 /* Service worker de Pulso: caché del "cascarón" de la app y notificaciones. */
-const CACHE = 'pulso-v6';
+const CACHE = 'pulso-v7';
 const SHELL = [
   './',
   './index.html',
@@ -36,6 +36,12 @@ const SHELL = [
 // peticiones van "red primero", igual se reciben los archivos nuevos al instante.
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).catch(() => {}));
+});
+
+// La app pide activar la versión nueva cuando termina de instalarse (después de
+// cargar), para que las notificaciones push las maneje siempre el código actual.
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {
