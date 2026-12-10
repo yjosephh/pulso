@@ -10,7 +10,7 @@
 //   secreto ANTHROPIC_API_KEY (activa el análisis cualitativo con IA) y
 //   variable ALLOWED_ORIGIN (por defecto https://yjosephh.github.io).
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const DEFAULT_ORIGIN = 'https://yjosephh.github.io';
 const DEFAULT_SUBJECT = 'https://yjosephh.github.io/pulso/';
 // Solo se aceptan suscripciones de los servicios push de los navegadores (evita usos indebidos).
@@ -386,7 +386,12 @@ async function handle(req, env) {
   const s = db.subs[id];
   if (path === '/api/test') {
     if (!s) return { status: 404, data: { ok: false, error: 'Este teléfono no está registrado; activa las alertas otra vez.' } };
-    const status = await sendPush(s.sub, { title: '✅ Pulso: alertas push funcionando', body: 'Así te llegarán las alertas de precio aunque la app esté cerrada.', tag: 'pulso-test', url: './index.html#/siguiendo' }, await getVapid(env), env);
+    // Mensaje propio opcional (corto) o el de prueba de siempre.
+    const own = txt(body.title, 60);
+    const msg = own
+      ? { title: own, body: txt(body.body, 200), tag: 'pulso-msg' }
+      : { title: '✅ Pulso: alertas push funcionando', body: 'Así te llegarán las alertas de precio aunque la app esté cerrada.', tag: 'pulso-test' };
+    const status = await sendPush(s.sub, { ...msg, url: './index.html#/siguiendo' }, await getVapid(env), env);
     if (status === 404 || status === 410) {
       delete db.subs[id];
       await saveDb(env, db);
